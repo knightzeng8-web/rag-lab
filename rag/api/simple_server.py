@@ -144,7 +144,7 @@ def make_handler(pipeline: RAGPipeline, web_dir: str, log):
                         self._send_json({"error": "缺少 question 字段"}, status=400)
                         return
                     top_k = payload.get("top_k")
-                    answer = pipeline.ask(question, top_k=int(top_k) if top_k else None)
+                    answer = pipeline.ask(question, top_k=int(top_k) if top_k else None, history=payload.get("history"))
                     self._send_json(answer.to_dict())
                     return
                 if path == "/ingest":

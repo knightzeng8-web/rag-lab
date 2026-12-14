@@ -305,6 +305,10 @@ def load_config(
 ) -> Config:
     """加载配置。``path=None`` 时按顺序尝试 configs/default.yaml / .yml / .json。"""
     root = root or find_project_root()
+    # RAG_CONFIG 让包装器（run.ps1 / 启动器）能指定一份"本机覆盖配置"，
+    # 不必给每条命令都塞 --config。显式传入的 path 永远优先。
+    if not path:
+        path = os.environ.get("RAG_CONFIG", "").strip() or None
     resolved: Optional[str] = None
     if path:
         candidate = path if os.path.isabs(path) else os.path.join(root, path)

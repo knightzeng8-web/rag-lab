@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 import urllib.error
 import urllib.request
@@ -126,9 +127,15 @@ def build_llm(cfg, log=None) -> Optional[LLM]:
                     cfg.get("generation.api_key_env"),
                 )
         return None
+    # README 承诺了 OPENAI_BASE_URL 可以覆盖端点；旧实现只读配置文件，
+    # 导致「按文档设置却不生效」。环境变量优先于配置文件。
+    api_base = (
+        os.environ.get("OPENAI_BASE_URL", "").strip()
+        or str(cfg.get("generation.api_base", "https://api.openai.com/v1"))
+    )
     return OpenAICompatLLM(
         model=str(cfg.get("generation.model", "gpt-4o-mini")),
-        api_base=str(cfg.get("generation.api_base", "https://api.openai.com/v1")),
+        api_base=api_base,
         api_key=api_key,
         temperature=float(cfg.get("generation.temperature", 0.2)),
         max_tokens=int(cfg.get("generation.max_tokens", 800)),

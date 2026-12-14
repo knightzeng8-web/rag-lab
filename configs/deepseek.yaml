@@ -1,0 +1,23 @@
+# 本机生成式配置：DeepSeek（OpenAI 兼容端点）
+#
+# 用法：RAG_CONFIG=configs/deepseek.yaml   （run.ps1 探测到 API Key 后会自动设置）
+# 或者：.\run.ps1 -m rag.cli --config configs/deepseek.yaml ask "..."
+#
+# 这里只写差异项，其余键由 rag.config.DEFAULTS 深合并补全。
+
+generation:
+  provider: openai
+  model: deepseek-chat
+  api_base: https://api.deepseek.com/v1
+  api_key_env: DEEPSEEK_API_KEY
+  temperature: 0.2
+  max_tokens: 800
+  timeout: 90
+
+# 重排也吃到同一把 Key：LLM 重排比 Cross-Encoder 便宜，且不用额外加载 1GB 权重。
+# 想用本地 Cross-Encoder 就改 provider: cross_encoder。
+retrieval:
+  rerank:
+    enabled: true
+    provider: llm
+    top_n: 20

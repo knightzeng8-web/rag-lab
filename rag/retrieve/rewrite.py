@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import re
+from difflib import get_close_matches
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -70,6 +71,28 @@ class QueryRewriter:
             return self.llm.complete(system=system, user=user, temperature=0.3, max_tokens=400)
         except Exception:
             return None
+
+    def recovery_terms(self, question, candidates) -> List[str]:
+        """首轮拒答后寻找索引中实际出现的同义词、近似拼写和相关标题词。"""
+        vocab = self.bm25.df
+        source = keywords(question, limit=12, df=vocab, total_docs=self.bm25.size)
+        proposed = self._call_llm(
+            "为知识库检索提供至多五个相关关键词，优先同义词、全称和缩写。只输出空格分隔的词。",
+            question,
+        )
+        terms = []
+        for word in re.split(r"[\s,，、；;]+", (proposed or "").lower()[:200]):
+            parts = keywords(word)
+            if word in vocab or (parts and all(part in vocab for part in parts)):
+                terms.append(word)
+        for word in source:
+            if word.isascii() and len(word) >= 4 and word not in vocab:
+                terms.extend(get_close_matches(word, vocab, n=1, cutoff=0.78))
+        if candidates:
+            headings = " ".join(item.chunk.heading or "" for item in candidates[:3])
+            terms.extend(keywords(headings, limit=3, df=vocab, total_docs=self.bm25.size))
+        terms.extend(word for word in source if word in vocab)
+        return list(dict.fromkeys(terms))[:6]
 
     def _multi_query(self, question: str) -> List[str]:
         system = (

@@ -52,7 +52,7 @@ def create_app(cfg, log=None):  # pragma: no cover - 需要 fastapi
         if not question:
             raise HTTPException(status_code=400, detail="缺少 question 字段")
         top_k = payload.get("top_k")
-        answer = pipeline.ask(question, top_k=int(top_k) if top_k else None)
+        answer = pipeline.ask(question, top_k=int(top_k) if top_k else None, history=payload.get("history"))
         return answer.to_dict()
 
     @app.post("/ingest")

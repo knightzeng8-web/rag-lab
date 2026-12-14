@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from ..text import tokenize
 from ..types import Chunk, RetrieveResult, Scored
 from .rerank import NoneReranker, Reranker
-from .rewrite import QueryRewriter
+from .rewrite import QueryRewriter, RewriteResult
 
 __all__ = ["rrf_fuse", "HybridRetriever"]
 
@@ -196,6 +196,7 @@ class HybridRetriever:
         question: str,
         top_k: Optional[int] = None,
         rounds: Optional[int] = None,
+        *, literal: bool = False,
     ) -> RetrieveResult:
         question = (question or "").strip()
         top_k = int(top_k or self.top_k)
@@ -204,7 +205,7 @@ class HybridRetriever:
 
         started = time.perf_counter()
         rewrite_started = time.perf_counter()
-        rewrite = self.rewriter.rewrite(question)
+        rewrite = RewriteResult([question], strategy="identity") if literal else self.rewriter.rewrite(question)
         rewrite_ms = (time.perf_counter() - rewrite_started) * 1000.0
         queries = list(rewrite.queries) or [question]
 

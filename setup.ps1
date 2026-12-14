@@ -1,4 +1,4 @@
-﻿<#
+<#
 rag-lab 依赖安装脚本 —— 请在**你自己的** PowerShell 窗口里运行（管理员不必要，但也可以）。
 
 关键点：venv 默认建在 **D:\rag-lab-venv**，也就是 DSH 文件沙箱**管不到**的目录。
@@ -30,7 +30,9 @@ $ErrorActionPreference = "Stop"
 $Root = $PSScriptRoot
 Set-Location $Root
 
-# 基础 Python 的查找顺序：显式环境变量 -> DSH 自带运行时 -> 常见 python.org 安装位置。
+# 基础 Python 的查找顺序：显式环境变量 -> DSH 自带运行时（3.12.14）-> 常见 python.org 安装位置。
+# 注意：**故意不包含** C:\ProgramData\miniconda3（Python 3.14）—— 用 3.14 建出来的 venv
+# 装不到本项目锁定的 torch 2.6.0+cu124，接口一样但数值会变，已有评测基线（reports/）随之失效。
 # 这里用 $env:USERPROFILE 拼接而不是写死绝对路径，避免把本机用户名提交进仓库。
 $baseCandidates = @(
     @(

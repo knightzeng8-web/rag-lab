@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -33,6 +34,26 @@ from .retrieve.rerank import build_reranker
 from .types import Answer, IngestReport, RetrieveResult
 
 __all__ = ["RAGPipeline"]
+
+
+_FOLLOW_UP = re.compile(
+    r"它|二者|两者|前者|后者|刚才|上(?:一|面|述)|[这那](?:两|几|个|种|些|项|一点)|"
+    r"^(?:那|再|继续|举个例|举例|为什么[？?]?$|有何区别|有什么区别|具体呢|"
+    r"默认值|怎么调|参数呢|优缺点|有什么优缺点|还有呢)"
+)
+
+
+def _recent_topic(question, history):
+    if not isinstance(history, list) or not _FOLLOW_UP.search(question):
+        return []
+    topic = []
+    for previous in reversed(history[-4:]):
+        if isinstance(previous, str) and previous.strip():
+            previous = previous.strip()[:240]
+            topic.append(previous)
+            if not _FOLLOW_UP.search(previous):
+                break
+    return topic[::-1]
 
 
 class RAGPipeline:
@@ -280,32 +301,64 @@ class RAGPipeline:
         assert self.retriever is not None
         return self.retriever.retrieve(question, top_k=top_k)
 
-    def ask(self, question: str, top_k: Optional[int] = None) -> Answer:
+    def ask(self, question: str, top_k: Optional[int] = None, history=None) -> Answer:
         question = (question or "").strip()
         started = time.perf_counter()
         if not question:
             return Answer(question=question, text="请输入问题。", refused=True, latency_ms={})
 
-        result = self.retrieve(question, top_k=top_k)
+        topic = _recent_topic(question, history)
+        effective = question
+        if topic:
+            effective = "此前讨论：" + " / ".join(topic) + "\n当前追问：" + question
+        result = self.retrieve(effective, top_k=top_k)
         contexts = limit_contexts(result.ranked, self.cfg)
 
         generate_started = time.perf_counter()
-        text, generate_debug = self.generator.generate(question, contexts)
+        text, generate_debug = self.generator.generate(effective, contexts)
         generate_ms = (time.perf_counter() - generate_started) * 1000.0
+
+        first_queries = list(result.queries)
+        timings = dict(result.latency_ms)
+        recovery = {"attempted": False, "keywords": [], "outcome": "not_needed"}
+        if is_refusal(text) or not contexts:
+            expansion_start = time.perf_counter()
+            terms = self.retriever.rewriter.recovery_terms(effective, result.ranked)
+            timings["expansion"] = (time.perf_counter() - expansion_start) * 1000.0
+            recovery.update(keywords=terms, outcome="no_new_query")
+            query = " ".join(terms)
+            if query and query not in first_queries:
+                retry = self.retriever.retrieve(query, top_k=top_k, rounds=1, literal=True)
+                recovery.update(attempted=True, outcome="insufficient_evidence")
+                for stage, elapsed in retry.latency_ms.items():
+                    timings[stage] = timings.get(stage, 0.0) + elapsed
+                first_queries.extend(retry.queries)
+                retry_contexts = limit_contexts(retry.ranked, self.cfg)
+                if [s.chunk_id for s in retry_contexts] != [s.chunk_id for s in contexts] and retry_contexts:
+                    retry_start = time.perf_counter()
+                    reply, detail = self.generator.generate(effective, retry_contexts)
+                    generate_ms += (time.perf_counter() - retry_start) * 1000.0
+                    if not is_refusal(reply) and parse_citations(reply, retry_contexts):
+                        text, generate_debug = reply, detail
+                        result, contexts = retry, retry_contexts
+                        recovery["outcome"] = "answered"
 
         citations = parse_citations(
             text, contexts, quote_chars=int(self.cfg.get("generation.quote_chars", 240))
         )
         refused = is_refusal(text) or generate_debug.get("mode") == "no_context"
 
-        rewrite_ms = float(result.latency_ms.get("rewrite", 0.0))
-        retrieve_ms = max(0.0, float(result.latency_ms.get("retrieve", 0.0)) - rewrite_ms)
-        rerank_ms = float(result.latency_ms.get("rerank", 0.0))
+        rewrite_ms = float(timings.get("rewrite", 0.0))
+        retrieve_ms = max(0.0, float(timings.get("retrieve", 0.0)) - rewrite_ms)
+        rewrite_ms += timings.get("expansion", 0.0)
+        rerank_ms = float(timings.get("rerank", 0.0))
         total_ms = (time.perf_counter() - started) * 1000.0
 
         status = self.status(include_index=False)
         debug: Dict[str, Any] = {
-            "queries": result.queries,
+            "queries": first_queries,
+            "memory": {"questions": topic},
+            "recovery": recovery,
             "components": status.get("components", {}),
             "vector_top": [s.to_dict(with_text=False) for s in result.vector_hits[:10]],
             "bm25_top": [s.to_dict(with_text=False) for s in result.bm25_hits[:10]],

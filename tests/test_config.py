@@ -90,10 +90,19 @@ class OverrideTest(unittest.TestCase):
 
 class ConfigFileTest(unittest.TestCase):
     def test_project_yaml_matches_builtin_defaults(self):
-        """防止 YAML 与 DEFAULTS 漂移：写错键名会静默失效，必须显式对齐。"""
-        cfg = load_config()
-        if not cfg.path or not str(cfg.path).endswith((".yaml", ".yml")):
-            self.skipTest("当前没有 YAML 配置（可能未安装 pyyaml，退回内置默认值）")
+        """防止 YAML 与 DEFAULTS 漂移：写错键名会静默失效，必须显式对齐。
+
+        这里显式指定 default.yaml，不走 load_config() 的自动发现：
+        RAG_CONFIG（本机覆盖配置，例如 configs/deepseek.yaml）会顶掉默认路径，
+        那样这个测试就变成在校验覆盖文件，结论没有意义。
+        """
+        project_yaml = os.path.join(PROJECT_ROOT, "configs", "default.yaml")
+        if not os.path.isfile(project_yaml):
+            self.skipTest("configs/default.yaml 不存在")
+        try:
+            cfg = load_config(path=project_yaml)
+        except Exception as exc:  # 未装 pyyaml 时 YAML 无法解析
+            self.skipTest(f"configs/default.yaml 无法解析（可能未安装 pyyaml）：{exc}")
         yaml_flat = flatten(cfg.merged())
         default_flat = flatten(default_config().merged())
         drift = {
@@ -102,6 +111,28 @@ class ConfigFileTest(unittest.TestCase):
             if yaml_flat.get(key, "<missing>") != default_flat.get(key, "<missing>")
         }
         self.assertEqual(drift, {}, f"configs/default.yaml 与内置 DEFAULTS 不一致：{drift}")
+
+    def test_rag_config_env_selects_override_file(self):
+        """RAG_CONFIG 让包装器指定本机覆盖配置；显式 path 参数仍然优先。"""
+        with TempWorkspace(prefix="rag-config-") as root:
+            override = os.path.join(root, "local.json")
+            with open(override, "w", encoding="utf-8") as handle:
+                handle.write('{"retrieval": {"top_k": 9}}')
+            other = os.path.join(root, "other.json")
+            with open(other, "w", encoding="utf-8") as handle:
+                handle.write('{"retrieval": {"top_k": 3}}')
+
+            previous = os.environ.get("RAG_CONFIG")
+            os.environ["RAG_CONFIG"] = override
+            try:
+                self.assertEqual(load_config(root=root).get("retrieval.top_k"), 9)
+                # 显式传入的 path 必须压过环境变量
+                self.assertEqual(load_config(path=other, root=root).get("retrieval.top_k"), 3)
+            finally:
+                if previous is None:
+                    os.environ.pop("RAG_CONFIG", None)
+                else:
+                    os.environ["RAG_CONFIG"] = previous
 
     def test_json_config_is_supported(self):
         with TempWorkspace(prefix="config-") as root:

@@ -7,6 +7,7 @@
 import json
 import os
 import unittest
+from unittest.mock import patch
 
 from rag.config import Config
 from rag.pipeline import RAGPipeline
@@ -125,6 +126,37 @@ class PipelineTest(unittest.TestCase):
             self.assertIn(key, status["components"])
         self.assertEqual(status["components"]["chunking"]["strategy"], "structural")
         self.assertEqual(status["index"]["corpus_inputs"], [os.path.abspath(self.corpus_dir)])
+
+    def test_followup_uses_only_current_topic_and_request_history(self):
+        pipeline = RAGPipeline(self.cfg)
+        history = ["什么是 MRR？", "RRF 如何融合排名？", "它的公式是什么？"]
+        followup = pipeline.ask("它的常数 k 是多少？", history=history)
+        self.assertEqual(followup.debug["memory"]["questions"], history[1:])
+        self.assertTrue(any("RRF" in q for q in followup.debug["queries"]))
+        self.assertFalse(pipeline.ask("BM25 的 k1 是什么？", history=history).debug["memory"]["questions"])
+        self.assertFalse(pipeline.ask("它的常数呢？").debug["memory"]["questions"])
+
+    def test_retry_can_recover_missing_evidence_and_preserves_original_question(self):
+        pipeline = RAGPipeline(self.cfg)
+        pipeline.ensure_ready()
+        question = "BM25 的 k1 和 b 分别控制什么？"
+        empty = pipeline.retrieve(question)
+        empty.ranked = []
+        with patch.object(pipeline, "retrieve", return_value=empty):
+            answer = pipeline.ask(question)
+        self.assertEqual(answer.question, question)
+        self.assertEqual(answer.debug["recovery"]["outcome"], "answered")
+        self.assertTrue(any(c.doc_id == "alpha" for c in answer.citations))
+
+    def test_failed_retry_keeps_refusal_and_is_bounded(self):
+        pipeline = RAGPipeline(self.cfg)
+        pipeline.ensure_ready()
+        with patch.object(pipeline.retriever, "retrieve", wraps=pipeline.retriever.retrieve) as search:
+            answer = pipeline.ask("zzzzzzzzzzzzzz")
+        self.assertTrue(answer.refused)
+        self.assertFalse(answer.citations)
+        self.assertTrue(answer.debug["recovery"]["attempted"])
+        self.assertEqual(search.call_count, 2)
 
     # ---- 索引生命周期回归用例 ----------------------------------------------
     def test_corpus_change_triggers_rebuild(self):

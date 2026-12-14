@@ -225,6 +225,11 @@
       <button class="primary" id="ask" type="button">提问</button>
     </div>
     <div class="examples" id="examples"></div>
+    <details id="memory-box" hidden>
+      <summary>本页最近的问题（<span id="memory-count">0</span>/4）</summary>
+      <ol id="memory-list"></ol>
+      <button class="ghost" type="button" id="memory-clear">清除记忆</button>
+    </details>
 
     <div id="notice" aria-live="polite"></div>
 
@@ -266,6 +271,7 @@
     endpoint: "",
     health: null,
     busy: false,
+    history: [],
     last: null // 最近一次 /query 响应
   };
 
@@ -496,6 +502,13 @@
     parts.push("总耗时 " + fmtMs(data.latency_ms && data.latency_ms.total));
     parts.push(data.refused ? "已拒答" : "正常作答");
     parts.push((data.citations || []).length + " 条引用");
+    var debug = data.debug || {};
+    if (debug.memory && Array.isArray(debug.memory.questions) && debug.memory.questions.length) {
+      parts.push("已联系前文：" + debug.memory.questions.join(" / "));
+    }
+    if (debug.recovery && debug.recovery.attempted) {
+      parts.push("已补查：" + debug.recovery.keywords.join("、"));
+    }
     var comp = (data.debug && data.debug.components) || {};
     parts.push("embedder=" + compName(comp.embedder));
     parts.push("reranker=" + compName(comp.reranker));
@@ -642,6 +655,7 @@
   function setBusy(busy) {
     state.busy = busy;
     elAsk.disabled = busy;
+    ["memory-clear", "endpoint-save", "endpoint-clear"].forEach(function (id) { $(id).disabled = busy; });
     elAsk.textContent = busy ? "检索中…" : "提问";
     elQuestion.setAttribute("aria-busy", busy ? "true" : "false");
   }
@@ -659,12 +673,12 @@
     setBusy(true);
     showNotice("", "正在检索并生成…（top_k=5）");
 
-    var payload = { question: question, top_k: 5 };
+    var payload = { question: question, top_k: 5, history: state.history };
     request("/query", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
-    }, 120000)
+    }, 240000)
       .then(function (res) {
         return res.text().then(function (body) {
           if (!res.ok) {
@@ -679,6 +693,7 @@
       })
       .then(function (data) {
         state.last = data;
+        saveMemory(state.history.concat(question.slice(0, 240)).slice(-4));
         if (state.health && state.health.ok) { clearNotice(); }
         else { showOfflineNotice(); }
 
@@ -715,6 +730,33 @@
   }
 
   /* ================= 示例问题 ================= */
+  function renderMemory() {
+    $("memory-box").hidden = !state.history.length;
+    $("memory-count").textContent = String(state.history.length);
+    clear($("memory-list"));
+    state.history.forEach(function (q) { $("memory-list").appendChild(make("li", null, q)); });
+  }
+
+  function saveMemory(questions) {
+    state.history = questions;
+    try {
+      sessionStorage.setItem("raglab.memory", JSON.stringify({ endpoint: base(), questions: questions }));
+    } catch (e) { /* 存储不可用时仍可在当前页面追问 */ }
+    renderMemory();
+  }
+
+  function restoreMemory() {
+    try {
+      var saved = JSON.parse(sessionStorage.getItem("raglab.memory"));
+      if (saved && saved.endpoint === base() && Array.isArray(saved.questions)) {
+        state.history = saved.questions.filter(function (q) { return typeof q === "string"; }).slice(-4);
+      }
+    } catch (e) { /* 新会话或旧数据不可读 */ }
+    renderMemory();
+  }
+
+  function clearMemory() { saveMemory([]); }
+
   function renderExamples() {
     clear(elExamples);
     elExamples.appendChild(make("span", "kv", "示例："));
@@ -741,6 +783,7 @@
     }
   }
   function saveEndpoint(value) {
+    if ((value || "").trim() !== state.endpoint) { clearMemory(); }
     state.endpoint = (value || "").trim();
     try { localStorage.setItem(LS_ENDPOINT, state.endpoint); } catch (e) { /* 隐私模式下忽略 */ }
     elEndpointInput.value = state.endpoint;
@@ -749,6 +792,7 @@
 
   /* ================= 交互绑定 ================= */
   elAsk.addEventListener("click", ask);
+  $("memory-clear").addEventListener("click", clearMemory);
 
   elQuestion.addEventListener("keydown", function (e) {
     if (e.key !== "Enter") { return; }
@@ -769,6 +813,7 @@
     renderExamples();
     renderDebugPlaceholder();
     loadEndpoint();
+    restoreMemory();
     checkHealth();
 
     if (location.protocol === "file:") {
