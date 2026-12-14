@@ -99,6 +99,7 @@ class RagMcpServer:
             name="rag.mcp", level=str((cfg or load_config()).get("logging.level", "INFO"))
         )
         self._pipeline: Optional[RAGPipeline] = None
+        self._index_signature: object = None
 
     # ------------------------------------------------------------------ #
     # 惰性构建：编辑器启动 MCP 服务器时可能只是想列一下工具，
@@ -109,7 +110,27 @@ class RagMcpServer:
         if self._pipeline is None:
             self._pipeline = RAGPipeline.build(config=self.cfg)
             self._pipeline.ensure_ready()
+            self._index_signature = self._current_index_signature()
+            return self._pipeline
+        # 索引被外部进程重建（研途手记投递箱同步）时热加载，避免 MCP 一直拿着旧库
+        if self._current_index_signature() != self._index_signature:
+            try:
+                self._pipeline = RAGPipeline.build(config=self.cfg)
+                self._pipeline.ensure_ready()
+                self._index_signature = self._current_index_signature()
+            except Exception as exc:  # pragma: no cover - 索引损坏时保持旧库可用
+                self.log.warning("索引热加载失败（%s），继续使用内存中的旧索引", exc)
         return self._pipeline
+
+    def _current_index_signature(self):
+        from pathlib import Path
+
+        meta = Path(str(self.cfg.get("paths.index", ".index"))) / "meta.json"
+        try:
+            stat = meta.stat()
+        except OSError:
+            return None
+        return (str(meta), stat.st_mtime_ns, stat.st_size)
 
     # ------------------------------------------------------------------ #
     # 工具实现

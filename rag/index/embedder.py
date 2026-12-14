@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
@@ -39,6 +41,27 @@ def l2_normalize(matrix: np.ndarray) -> np.ndarray:
     norms = np.linalg.norm(matrix, axis=1, keepdims=True)
     norms[norms == 0] = 1.0
     return (matrix / norms).astype(np.float32)
+
+
+def _local_model_path(model_name: str) -> str:
+    """HF 缓存里已有该模型时直接用本地快照，避免离线/代理环境下触发 Hub 元数据请求。
+
+    sentence-transformers 加载 ``BAAI/xxx`` 这类 repo id 时会先向 Hub 发一次 HEAD 取
+    modules.json。本机 HF_HUB_OFFLINE 下这一步仍会走 HTTP，代理环境里会直接抛
+    ``httpx.InvalidURL``，于是 ``provider=auto`` 静默降级成 hashing。缓存命中时绕开它。
+    """
+    if os.path.isdir(model_name):
+        return model_name
+    home = os.environ.get("HF_HOME") or os.path.join(os.path.expanduser("~"), ".cache", "huggingface")
+    snapshots = Path(home) / "hub" / ("models--" + model_name.replace("/", "--")) / "snapshots"
+    try:
+        candidates = sorted(snapshots.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return model_name
+    for path in candidates:
+        if (path / "modules.json").is_file() or (path / "config.json").is_file():
+            return str(path)
+    return model_name
 
 
 class Embedder:
@@ -127,7 +150,7 @@ class BGEEmbedder(Embedder):
             from sentence_transformers import SentenceTransformer  # type: ignore
         except ImportError as exc:
             raise RuntimeError("未安装 sentence-transformers：pip install sentence-transformers") from exc
-        self._model = SentenceTransformer(self.model_name, device=self.device)
+        self._model = SentenceTransformer(_local_model_path(self.model_name), device=self.device)
         try:
             self.dim = int(self._model.get_sentence_embedding_dimension())
         except Exception:  # pragma: no cover - 版本差异
