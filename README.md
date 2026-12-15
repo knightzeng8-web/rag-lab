@@ -1,4 +1,6 @@
-# rag-lab · 领域知识库问答与证据溯源工程骨架
+# rag-lab · Domain Knowledge-Base QA and Evidence Tracing
+
+中文说明：[docs/zh-CN.md](docs/zh-CN.md)
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
@@ -6,103 +8,105 @@
 [![Dependency: Zero Heavy](https://img.shields.io/badge/dependencies-numpy%20only%20(core)-orange.svg)](requirements.txt)
 [![MCP: Supported](https://img.shields.io/badge/MCP-JSON--RPC%202.0-purple.svg)](rag/mcp/server.py)
 
-> **定位**：一个架构解耦、可渐进升级、自带严格评测体系与消融实验的高可靠 RAG（Retrieval-Augmented Generation，检索增强生成）工程骨架。
-> 
-> **核心特色**：**仅装 `numpy` 即可离线跑通全链路**（分块 → 索引 → 改写 → 向量 ∥ BM25 双路召回 → RRF 融合 → 重排 → 强制引用溯源与拒答 → 端到端指标评测）；装上重依赖（BGE / Cross-Encoder / Faiss / OpenAI 兼容 LLM / FastAPI）后**零代码修改、配置即插即用、平滑升级**。
+> **Positioning**: a decoupled, progressively upgradeable RAG (Retrieval-Augmented Generation) engineering skeleton with a strict evaluation suite and ablation experiments.
+>
+> **Core feature**: **install only `numpy` and the complete offline pipeline runs** (chunking → indexing → query rewriting → vector ∥ BM25 dual recall → RRF fusion → reranking → enforced citation tracing and refusal → end-to-end metrics). Install the heavy dependencies (BGE / Cross-Encoder / Faiss / an OpenAI-compatible LLM / FastAPI) and the system **upgrades smoothly with zero code changes** — configuration is all it takes.
 
-配套的技术方案与选型论证文档见 [PLAN.md](PLAN.md)。
+**Keywords:** RAG, retrieval-augmented generation, hybrid retrieval, BM25, RRF, reranking, citation tracing, refusal, evaluation, ablation, MCP, offline-first, numpy-only, Faiss, sentence-transformers
 
----
-
-## 目录
-
-- [1. 核心设计与特性](#1-核心设计与特性)
-- [2. 快速上手（30 秒体验）](#2-快速上手30-秒体验)
-- [3. 架构与数据流](#3-架构与数据流)
-- [4. 常用命令清单](#4-常用命令清单)
-- [5. 深入设计解析](#5-深入设计解析)
-  - [5.1 为什么采用 RRF 倒数排名融合？](#51-为什么采用-rrf-倒数排名融合)
-  - [5.2 结构感知分块与稳定指纹机制](#52-结构感知分块与稳定指纹机制)
-  - [5.3 严格证据溯源与硬约束拒答](#53-严格证据溯源与硬约束拒答)
-- [6. 评测指标与消融实验（实测结论）](#6-评测指标与消融实验实测结论)
-  - [6.1 评测指标体系](#61-评测指标体系)
-  - [6.2 60 题基准消融实验对比表（A~K）](#62-60-题基准消融实验对比表ak)
-  - [6.3 关键实验结论与实证洞察](#63-关键实验结论与实证洞察)
-- [7. 配置与命令行覆盖](#7-配置与命令行覆盖)
-- [8. HTTP 服务与单文件前端](#8-http-服务与单文件前端)
-- [9. 编辑器 AI 集成（原生 MCP 服务）](#9-编辑器-ai-集成原生-mcp-服务)
-- [10. 工程实战踩坑与设计反思](#10-工程实战踩坑与设计反思)
-- [11. 目录结构说明](#11-目录结构说明)
+Design rationale and technology selection notes: [PLAN.md](PLAN.md).
 
 ---
 
-## 1. 核心设计与特性
+## Contents
 
-| 维度 | 基础模式（零重依赖 / 离线运行） | 升级模式（安装可选依赖） | 设计与工程考量 |
+- [1. Core design and features](#1-core-design-and-features)
+- [2. Quick start (30-second tour)](#2-quick-start-30-second-tour)
+- [3. Architecture and data flow](#3-architecture-and-data-flow)
+- [4. Common commands](#4-common-commands)
+- [5. Deep design notes](#5-deep-design-notes)
+  - [5.1 Why Reciprocal Rank Fusion?](#51-why-reciprocal-rank-fusion)
+  - [5.2 Structure-aware chunking and stable fingerprints](#52-structure-aware-chunking-and-stable-fingerprints)
+  - [5.3 Strict evidence tracing and hard refusal](#53-strict-evidence-tracing-and-hard-refusal)
+- [6. Metrics and ablation study (measured)](#6-metrics-and-ablation-study-measured)
+  - [6.1 Metric set](#61-metric-set)
+  - [6.2 A–K ablation table on the 60-question benchmark](#62-ak-ablation-table-on-the-60-question-benchmark)
+  - [6.3 Key findings](#63-key-findings)
+- [7. Configuration and CLI overrides](#7-configuration-and-cli-overrides)
+- [8. HTTP service and single-file frontend](#8-http-service-and-single-file-frontend)
+- [9. Editor AI integration (native MCP server)](#9-editor-ai-integration-native-mcp-server)
+- [10. Engineering pitfalls and design lessons](#10-engineering-pitfalls-and-design-lessons)
+- [11. Repository layout](#11-repository-layout)
+
+---
+
+## 1. Core design and features
+
+| Dimension | Basic mode (zero heavy dependencies / offline) | Upgrade mode (optional dependencies) | Design and engineering considerations |
 | :--- | :--- | :--- | :--- |
-| **向量模型** | 内置哈希向量（CJK 二元组 + 符号哈希，1024 维） | `BAAI/bge-small-zh-v1.5`（`sentence-transformers`） | 语义泛化能力的关键分水岭，消融表中重点量化 |
-| **计算设备** | 纯 CPU 计算 | CUDA / MPS 自动探测与硬件加速 | 硬件变化不改变向量表征，无需重建索引；`/health` 自述设备状态 |
-| **向量检索** | NumPy 纯矩阵乘（Cosine / IP 暴力检索） | `Faiss`（IndexFlatIP / 高维近邻检索） | 几十万规模内 NumPy 纯内积仅需数毫秒；大规模自动切换 |
-| **关键词检索**| 纯 Python 手写 BM25（Okapi，倒排索引） | 无需额外依赖，原生支持 IDF 缓存与分词 | 针对高频词负分做平滑处理，免除第三方库侵入 |
-| **结果重排** | 词法覆盖重排（IDF 加权覆盖率 + 短语命中 + 长度惩罚）| `BAAI/bge-reranker-base`（Cross-Encoder） | 词法重排作为零成本 Baseline，Cross-Encoder 提供精排上限 |
-| **答案生成** | 离线抽取式生成（词面覆盖分析 + 原句抽取拼接） | 任意兼容 OpenAI 协议的 LLM（DeepSeek / GPT 等） | 离线模式用于剥离“错在检索”还是“错在生成”，定位流水线瓶颈 |
-| **HTTP 服务**| Python 原生标准库 `http.server` | `FastAPI` + `uvicorn` | 接口规范严格一致，前端 demo 零感知透明适配 |
-| **编辑器生态**| 原生 stdio MCP 服务器（零依赖 JSON-RPC 2.0） | 支持 Cursor / VSCode Copilot 作为 Agent 工具调用 | 将本地知识库作为标准 Context 工具接入主流 AI IDE |
+| **Embedding model** | Built-in hashing embedder (CJK bigrams + hashed symbols, 1024 dims) | `BAAI/bge-small-zh-v1.5` (`sentence-transformers`) | The key turning point for semantic generalization; quantified in the ablation tables |
+| **Compute device** | CPU only | CUDA / MPS auto-detection and acceleration | Changing hardware does not change the vector representation, so no re-index is needed; `/health` reports the device |
+| **Vector search** | Pure NumPy matrix multiplication (cosine / inner-product brute force) | `Faiss` (IndexFlatIP / high-dimensional nearest neighbours) | Up to hundreds of thousands of vectors, NumPy takes only milliseconds; switch automatically at larger scale |
+| **Keyword search** | Hand-written BM25 (Okapi, inverted index) in pure Python | No extra dependency; built-in IDF cache and tokenizer | Smooths negative scores on high-frequency terms; no third-party intrusion |
+| **Reranking** | Lexical coverage reranker (IDF-weighted coverage + phrase hits + length penalty) | `BAAI/bge-reranker-base` (Cross-Encoder) | Lexical reranking is a zero-cost baseline; the Cross-Encoder provides the precision ceiling |
+| **Answer generation** | Offline extractive generation (lexical coverage analysis + sentence selection) | Any OpenAI-compatible LLM (DeepSeek / GPT, etc.) | Offline mode separates "wrong retrieval" from "wrong generation" to localize pipeline bottlenecks |
+| **HTTP service** | Python standard-library `http.server` | `FastAPI` + `uvicorn` | Strictly identical API contract; the frontend demo adapts transparently |
+| **Editor ecosystem** | Native stdio MCP server (zero-dependency JSON-RPC 2.0) | Cursor / VSCode Copilot agent tool calls | Exposes the local knowledge base as a standard context tool to mainstream AI IDEs |
 
 ---
 
-## 2. 快速上手（30 秒体验）
+## 2. Quick start (30-second tour)
 
-无需 GPU、无需联网、无需配置 API Key，拉下代码即可跑通全链路：
+No GPU, no internet, no API key: clone and run the whole pipeline:
 
 ```bash
-# 1. 进入目录并安装基础依赖
+# 1. Clone and install the base dependency
 git clone https://github.com/knightzeng8-web/rag-lab.git
 cd rag-lab
 pip install numpy
 
-# 2. 离线构建知识库索引（使用内置哈希向量 + 手写 BM25）
+# 2. Build the index offline (built-in hashing embedder + hand-written BM25)
 python -m rag.cli ingest data/corpus
 
-# 3. 发起一次检索与问答
-python -m rag.cli ask "混合检索为什么要用 RRF 融合？"
+# 3. Ask a question
+python -m rag.cli ask "Why use RRF fusion for hybrid retrieval?"
 ```
 
-**预期输出**：
-- 结构化回答正文（带 `[1][2]` 显式引用出处）；
-- 证据引用卡片（包含文档 ID、分块编号、得分、溯源原文）；
-- 耗时指标明细（`rewrite` / `retrieve` / `rerank` / `generate` / `total` 阶段时延）。
+**Expected output**:
+- A structured answer with explicit `[1][2]` citations;
+- Evidence cards (document ID, chunk ID, score, quoted source text);
+- Per-stage latency breakdown (`rewrite` / `retrieve` / `rerank` / `generate` / `total`).
 
-### 升级到工业级组件（可选）
+### Upgrade to production-grade components (optional)
 
-当你的环境中安装了对应的高级依赖后，系统会自动升级生效：
+When the advanced dependencies are installed, the system upgrades automatically:
 
 ```bash
-# 安装扩展依赖（支持 GPU 加速、BGE 向量、Cross-Encoder 与 FastAPI）
+# Install extended dependencies (GPU acceleration, BGE embeddings, Cross-Encoder, FastAPI)
 pip install torch sentence-transformers faiss-cpu fastapi uvicorn pyyaml
 
-# 验证所有高级组件状态
+# Check the state of all advanced components
 python scripts/check_heavy_deps.py
 
-# 配置 LLM API（支持任何 OpenAI 兼容端点）
+# Configure an LLM API (any OpenAI-compatible endpoint)
 export OPENAI_API_KEY="sk-..."
 export OPENAI_BASE_URL="https://api.deepseek.com/v1"
 
-# 再次发起问答，体验神经检索与大模型生成的结合
-python -m rag.cli ask "双编码器和交叉编码器在检索链路上有什么区别？"
+# Ask again and get neural retrieval + LLM generation
+python -m rag.cli ask "What is the difference between bi-encoders and cross-encoders in a retrieval pipeline?"
 ```
 
-> **Windows PowerShell 用户提示**：仓库附带了封装脚本 [run.ps1](run.ps1) 和 [setup.ps1](setup.ps1)，会自动处理 UTF-8 编码与虚拟环境路径。如遇执行策略拦截，可通过 `powershell -ExecutionPolicy Bypass -File .\run.ps1 <参数>` 执行。
+> **Windows PowerShell users**: the repository ships wrappers [run.ps1](run.ps1) and [setup.ps1](setup.ps1) that handle UTF-8 and the virtual environment path. If execution policy blocks scripts, run `powershell -ExecutionPolicy Bypass -File .\run.ps1 <args>`.
 
 ---
 
-## 3. 架构与数据流
+## 3. Architecture and data flow
 
-整个系统清晰划分为**离线索引链路**与**在线问答链路**两条互不干扰的数据通道：
+The system is split into two independent channels: **offline indexing** and **online querying**.
 
 ```
-                      ┌───────────────────────── 离线索引链路 (Offline Ingestion) ─────────────────────────┐
-  语料源文件           │  DocumentLoader  ──►  TextNormalize  ──►  Chunker (Structural / Fixed / Recursive)  │
+                      ┌───────────────────────── Offline ingestion pipeline ─────────────────────────┐
+  Source files        │  DocumentLoader  ──►  TextNormalize  ──►  Chunker (Structural / Fixed / Recursive)  │
   (md/txt/pdf/docx)   │                                                  │                                  │
                       │                                  ┌───────────────┴───────────────┐                  │
                       │                                  ▼                               ▼                  │
@@ -110,284 +114,275 @@ python -m rag.cli ask "双编码器和交叉编码器在检索链路上有什么
                       │                                  │                               │                  │
                       │                           Vector Store (.npy)              BM25 Inverted Index      │
                       └──────────────────────────────────┴───────────────┬───────────────┴──────────────────┘
-                                                                         ▼
-                                                              .index/ (Persistent Storage)
-                                                              (vectors.npy + chunks.jsonl + bm25.json + meta.json)
+                                                                          ▼
+                                                               .index/ (persistent storage)
+                                                               (vectors.npy + chunks.jsonl + bm25.json + meta.json)
 
-                      ┌───────────────────────── 在线问答链路 (Online Query Pipeline) ──────────────────────┐
-  用户问题 ──────────►│  QueryRewriter ──► 多重查询扩展 (Keyword / Multi-Query / HyDE)                        │
-                      │         │                       │                     │                             │
-                      │         │                Vector Search           BM25 Search                        │
-                      │         │                       └────────┬────────────┘                             │
-                      │         │                        RRF 融合 (k=60, 加权倒数排名)                       │
-                      │         │                                │                                          │
-                      │         │                    Reranker (Lexical / Cross-Encoder / LLM Listwise)      │
-                      │         │                                │                                          │
-                      │         └───────────────► Context Builder & Generator (强制 [n] 引用 / 自动拒答)    │
-                      │                                          │                                          │
-                      │                              Answer + Citations + Latency Breakdown                 │
-                      └──────────────────────────────────────────┴──────────────────────────────────────────┘
+                      ┌───────────────────────── Online query pipeline ──────────────────────┐
+  User question ─────►│  QueryRewriter ──►  multiple-query expansion (Keyword / Multi-Query / HyDE)  │
+                      │         │                       │                     │                        │
+                      │         │                Vector Search           BM25 Search                   │
+                      │         │                       └────────┬────────────┘                        │
+                      │         │                        RRF fusion (k=60, weighted reciprocal rank)  │
+                      │         │                                │                                       │
+                      │         │                    Reranker (Lexical / Cross-Encoder / LLM Listwise) │
+                      │         │                                │                                       │
+                      │         └───────────────► Context Builder & Generator (enforce [n] citations / auto refusal) │
+                      │                                          │                                       │
+                      │                              Answer + Citations + Latency Breakdown              │
+                      └──────────────────────────────────────────┴───────────────────────────────────────┘
 ```
 
-- **多跳检索（Multi-hop）**：开启 `multihop.enabled=true` 时，系统基于第一轮检索出的证据片段提取桥接实体（离线模式利用 IDF 词频筛选，在线模式调用 LLM 构筑后续子问题），执行第二轮检索，并将两轮候选集再次融合重排，实现跨文档关联推理。
+- **Multi-hop retrieval**: with `multihop.enabled=true`, the system extracts bridge entities from the first-round evidence (IDF-based term selection offline, LLM-subquestion construction online) and runs a second retrieval round, fusing and reranking both candidate sets to support cross-document reasoning.
 
 ---
 
-## 4. 常用命令清单
+## 4. Common commands
 
-项目提供统一 CLI 入口：`python -m rag.cli <command>`：
+All commands go through the unified CLI `python -m rag.cli <command>`:
 
 ```bash
-# 1. 语料建库与索引重建
+# 1. Ingest the corpus and rebuild the index
 python -m rag.cli ingest data/corpus
 
-# 2. 单次问答与详细通道排查（输出各通道 Top-10 结果）
-python -m rag.cli ask "固定窗口分块与结构感知分块各自适合什么场景？" --debug
+# 2. Single question with channel-level debugging (Top-10 per channel)
+python -m rag.cli ask "When is fixed-window chunking better than structure-aware chunking?" --debug
 
-# 3. 启动本地 HTTP 服务与可视化前端（支持自动降级与健康检查）
+# 3. Start the local HTTP service and visual frontend (auto fallback + health check)
 python -m rag.cli serve --port 8000
 
-# 4. 执行全量评测并导出报告
+# 4. Run the full evaluation and export a report
 python -m rag.cli eval --dataset data/eval/qa-v2.jsonl --tag benchmark
 
-# 5. 查看系统生效配置、加载设备（GPU/CPU）及各模块状态
+# 5. Show the effective configuration, loaded device (GPU/CPU), and module status
 python -m rag.cli info
 ```
 
-### 实验与研发辅助工具
+### Experiment and development helpers
 
 ```bash
-python scripts/smoke_offline.py          # 零依赖离线全链路冒烟测试（PASS / FAIL）
-python scripts/check_heavy_deps.py       # 检查深度依赖（PyTorch / BGE / Faiss / CUDA 可用性）
-python scripts/ablation.py               # 批量运行消融实验（生成对比表并追加到 reports/ablation.csv）
-python scripts/scan_refusal_threshold.py # 网格搜索抽取式生成的拒答判定阈值
-python -m unittest discover -s tests -v  # 执行完整单元测试集（174 个测试用例）
+python scripts/smoke_offline.py          # zero-dependency offline end-to-end smoke test (PASS / FAIL)
+python scripts/check_heavy_deps.py       # probe heavy dependencies (PyTorch / BGE / Faiss / CUDA)
+python scripts/ablation.py               # batch ablation runs (appends the comparison table to reports/ablation.csv)
+python scripts/scan_refusal_threshold.py # grid-search the extractive refusal threshold
+python -m unittest discover -s tests -v  # run the full test suite (174 test cases)
 ```
 
 ---
 
-## 5. 深入设计解析
+## 5. Deep design notes
 
-### 5.1 为什么采用 RRF 倒数排名融合？
+### 5.1 Why Reciprocal Rank Fusion?
 
-在混合检索（Hybrid Search）中，向量召回与 BM25 召回的得分**不在同一量纲**：
-- 向量余弦相似度取值在 $[0, 1]$ 之间；
-- BM25 得分在 $[0, +\infty)$ 之间，且随着语料规模、文档长度分布严重漂移。
+In hybrid retrieval, vector and BM25 scores **live on different scales**:
+- cosine similarity is in $[0, 1]$;
+- BM25 is in $[0, +\infty)$ and drifts with corpus size and document length.
 
-直接线性加权融合必须对分数做归一化（如 Min-Max 或 Z-Score），但这在检索中极不稳定：**单个异常高分的文档会压缩其他所有文档的得分分布**。
+Linear weighted fusion requires normalizing scores (Min-Max or Z-Score), which is unstable in retrieval: **one outlier document compresses the score distribution of all others**.
 
-RRF（Reciprocal Rank Fusion）完全基于文档名次而不依赖原始分数：
+RRF (Reciprocal Rank Fusion) depends only on ranks, not raw scores:
 
 $$\text{RRF}(d) = \sum_{m \in M} \frac{w_m}{k + \text{rank}_m(d)}$$
 
-- $M$：召回通道集合（向量通道、BM25 通道等）；
-- $w_m$：该通道的权重系数；
-- $k$：平滑常量，业界标准默认值为 $60$。
+- $M$: the set of retrieval channels (vector, BM25, …);
+- $w_m$: the channel's weight;
+- $k$: the smoothing constant, conventionally $60$.
 
-#### 手算推导示例
+#### Hand-worked example
 
-假设 $k=60$，两个通道的表现如下：
+With $k=60$ and two channels:
 
-| 候选文档 | 向量检索名次 | BM25 检索名次 | RRF 得分计算 | 最终得分 | 结论 |
+| Candidate | Vector rank | BM25 rank | RRF calculation | Final score | Verdict |
 | :---: | :---: | :---: | :--- | :---: | :---: |
-| **Doc A** | 第 1 名 | 未进入 Top-20 | $\frac{1}{60 + 1} = 0.01639$ | 0.01639 | 单路拔尖 |
-| **Doc B** | 第 2 名 | 第 1 名 | $\frac{1}{60 + 2} + \frac{1}{60 + 1} = 0.03252$ | **0.03252** | **双路共识（反超 A）** |
+| **Doc A** | 1st | outside top 20 | $\frac{1}{60 + 1} = 0.01639$ | 0.01639 | strong in one channel |
+| **Doc B** | 2nd | 1st | $\frac{1}{60 + 2} + \frac{1}{60 + 1} = 0.03252$ | **0.03252** | **consensus (overtakes A)** |
 
-**Doc B 成功反超 Doc A**：这证明了 RRF 的核心价值——**优先奖励在多个通道中均取得靠前名次的“高共识度”文档**，有效抑制单通道的偶然噪声。
-
----
-
-### 5.2 结构感知分块与稳定指纹机制
-
-在长文档技术语料中，朴素固定窗口（Fixed Window）切分经常将同一个小节的内容腰斩，或丢失上下文归属。本项目实现三种分块策略（[rag/ingest/chunker.py](rag/ingest/chunker.py)）：
-
-1. **`structural`（默认推荐）**：根据 Markdown 标题层级切分子块，继承父级标题路径（如 `架构设计 > 索引链路 > 向量存储`），并在分块前缀补充标题上下文；
-2. **`fixed`**：固定长度滑动窗口（带 Overlap），作为实验 Baseline；
-3. **`recursive`**：按段落、句子层级递进切分的回退策略。
-
-#### 稳定且可复现的分块与索引管理
-
-- **确定性 ID 编码**：分块 ID 格式为 `<doc_id>#<序号>`，完全基于文件与内容拓扑生成，跨机器、跨进程保持绝对可复现；
-- **指纹防混淆检查**：`.index/meta.json` 中完整记录语料的 BLAKE2b 哈希指纹、分块超参及 `embedder.name`。当切换不同模型（如从哈希向量切为 BGE）或修改语料内容时，系统会自动感知并触发全量重建，**杜绝因向量空间错乱引发的隐蔽检索 Bug**。
+**Doc B beats Doc A**, which shows RRF's core value: **favoring documents that rank well across multiple channels** and suppressing single-channel noise.
 
 ---
 
-### 5.3 严格证据溯源与硬约束拒答
+### 5.2 Structure-aware chunking and stable fingerprints
 
-系统在生成层施加了强约束（[rag/generate/answer.py](rag/generate/answer.py)）：
-1. **引用格式强制绑定**：Prompt 硬性要求每个论点后必须标注文中来源序号 `[n]`；
-2. **出处解析与反向校验**：解析生成的 `[n]` 映射回 `(doc_id, chunk_id, quote, score)`；对于模型捏造的越界引用（如仅提供 3 条背景却引用 `[4]`）实施自动剥离，并在评测中记入幻觉惩罚；
-3. **无依据主动拒答**：检索到的相关度低于阈值或无召回结果时，明确触发拒答机制（`refusal`），拒绝强行答复。
+Naive fixed-window chunking frequently cuts a section in half or loses its context. Three strategies are implemented in [rag/ingest/chunker.py](rag/ingest/chunker.py):
 
----
+1. **`structural` (recommended default)**: splits by Markdown heading levels, inherits the parent heading path (e.g. `Architecture > Indexing > Vector Store`), and prepends heading context to the chunk;
+2. **`fixed`**: a fixed-length sliding window with overlap, kept as the experimental baseline;
+3. **`recursive`**: fallback that splits progressively by paragraph, then sentence.
 
-## 6. 评测指标与消融实验（实测结论）
+#### Deterministic, reproducible chunks and index management
 
-### 6.1 评测指标体系
-
-实现位于 [rag/eval/metrics.py](rag/eval/metrics.py)，全部为无副作用的纯函数：
-
-- **`Recall@k`**：标注答案所在的真实文档在前 $k$ 个候选中的召回覆盖比例；
-- **`Precision@k`**：前 $k$ 个候选片段中命中相关文档的纯度；
-- **`MRR`（Mean Reciprocal Rank）**：首个命中相关文档的排名的倒数均值；
-- **`nDCG@k`**：基于位置衰减折损的累积增益（针对文档去重后计算，防止多片段重复计分使指标虚高超过 1.0）；
-- **`citation_precision`**：答案给出的引用出处准确落在真实相关文档中的比例（衡量“答案写对了但出处瞎编”的幻觉）；
-- **`refusal_accuracy`**：该拒答的主动拒答、该回答的正常回答的决策准确率；
-- **`P50 / P95 Latency`**：端到端延迟分布（毫秒）。
+- **Deterministic IDs**: chunk IDs are `<doc_id>#<index>`, generated purely from file and content topology, reproducible across machines and processes;
+- **Fingerprint guard**: `.index/meta.json` records the corpus BLAKE2b fingerprint, chunking hyperparameters, and `embedder.name`. Switching models (e.g. hashing → BGE) or changing the corpus triggers a full rebuild automatically, **preventing silent retrieval bugs caused by mixed vector spaces**.
 
 ---
 
-### 6.2 60 题基准消融实验对比表（A~K）
+### 5.3 Strict evidence tracing and hard refusal
 
-在 48 篇真实技术语料（685 个分块）、60 道人工与模型混合标注题集（涵盖事实题、对比题、多跳题与不可答负样本）下，实测消融对比表如下：
+The generation layer enforces hard constraints ([rag/generate/answer.py](rag/generate/answer.py)):
+1. **Mandatory citation format**: the prompt requires every claim to carry its source index `[n]`;
+2. **Citation resolution and validation**: `[n]` is mapped back to `(doc_id, chunk_id, quote, score)`; out-of-range or fabricated citations (e.g. `[4]` with only 3 context items) are stripped and penalized as hallucination in evaluation;
+3. **Refusal without evidence**: when relevance is below the threshold or nothing is retrieved, the system explicitly returns a refusal instead of forcing an answer.
 
-> **实验环境**：BGE 向量模型 + NVIDIA RTX 4070 Laptop GPU + 真实 LLM 生成服务。
+---
 
-| 实验标签 | 架构组合说明 | Recall@1 | Recall@5 | MRR | nDCG@10 | 引用精确率 | 拒答准确率 | P50 (ms) | P95 (ms) |
+## 6. Metrics and ablation study (measured)
+
+### 6.1 Metric set
+
+Implemented in [rag/eval/metrics.py](rag/eval/metrics.py) as side-effect-free pure functions:
+
+- **`Recall@k`**: fraction of gold documents recalled in the top $k$ candidates;
+- **`Precision@k`**: purity of relevant documents among the top $k$ chunks;
+- **`MRR`** (Mean Reciprocal Rank): mean of the reciprocal rank of the first relevant hit;
+- **`nDCG@k`**: position-discounted cumulative gain, computed after deduplicating by document so repeated chunks cannot inflate the score above 1.0;
+- **`citation_precision`**: fraction of cited sources that are actually relevant (catches "right answer, fabricated source");
+- **`refusal_accuracy`**: accuracy of the refuse-vs-answer decision;
+- **`P50 / P95 Latency`**: end-to-end latency percentiles (ms).
+
+---
+
+### 6.2 A–K ablation table on the 60-question benchmark
+
+Corpus: 48 real technical documents (685 chunks). Evaluation: 60 human/model-annotated questions covering factual, comparison, multi-hop, and unanswerable negatives.
+
+> **Environment**: BGE embeddings + NVIDIA RTX 4070 Laptop GPU + a real LLM generation endpoint.
+
+| Label | Configuration | Recall@1 | Recall@5 | MRR | nDCG@10 | Citation precision | Refusal accuracy | P50 (ms) | P95 (ms) |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **A-baseline** | 单路 BGE 向量召回 | 0.931 | 0.974 | 0.963 | 0.9775 | 0.905 | 0.933 | 1402 | 2377 |
-| **B-bm25** | 单路 BM25 关键词召回 | 0.914 | 0.983 | 0.956 | 0.9695 | 0.917 | 0.983 | 1465 | 2259 |
-| **C-rrf** | **向量 ∥ BM25 + RRF 融合** | **0.931** | **1.000** | **0.971** | **0.9809** | **0.934** | 0.967 | 1453 | 2281 |
-| **D-rewrite** | RRF 融合 + 关键词查询改写 | 0.845 | 1.000 | 0.922 | 0.9433 | 0.928 | 0.967 | 1492 | 2387 |
-| **E-rerank** | RRF + 词法覆盖重排 | 0.966 | 1.000 | 0.991 | 0.9901 | 0.894 | 0.967 | 1508 | 3052 |
-| **F-multihop** | **RRF + 多跳迭代检索 (2跳)** | **0.983** | 0.991 | **1.000** | **0.9960** | 0.862 | 0.967 | 2938 | 3552 |
-| **G-ce** | 多跳 + Cross-Encoder 重排 | 0.957 | 1.000 | 0.983 | 0.9876 | 0.876 | 0.967 | 4329 | 15666 |
-| **I-chunking** | 固定窗口分块（消融结构分块） | 0.948 | 0.991 | 0.983 | 0.9859 | 0.931 | 0.950 | 2745 | 3515 |
-| **J-vec-rerank**| 单路向量 + 词法重排 | 0.966 | 0.991 | 0.991 | 0.9923 | 0.917 | 0.983 | 1482 | 2756 |
-| **K-rrf-ce** | **RRF 融合 + Cross-Encoder 重排** | **0.966** | **1.000** | **0.991** | **0.9923** | 0.885 | **0.983** | 1740 | 2733 |
+| **A-baseline** | vector recall only (BGE) | 0.931 | 0.974 | 0.963 | 0.9775 | 0.905 | 0.933 | 1402 | 2377 |
+| **B-bm25** | BM25 only | 0.914 | 0.983 | 0.956 | 0.9695 | 0.917 | 0.983 | 1465 | 2259 |
+| **C-rrf** | **vector ∥ BM25 + RRF** | **0.931** | **1.000** | **0.971** | **0.9809** | **0.934** | 0.967 | 1453 | 2281 |
+| **D-rewrite** | RRF + keyword query rewrite | 0.845 | 1.000 | 0.922 | 0.9433 | 0.928 | 0.967 | 1492 | 2387 |
+| **E-rerank** | RRF + lexical-coverage rerank | 0.966 | 1.000 | 0.991 | 0.9901 | 0.894 | 0.967 | 1508 | 3052 |
+| **F-multihop** | **RRF + multi-hop (2 hops)** | **0.983** | 0.991 | **1.000** | **0.9960** | 0.862 | 0.967 | 2938 | 3552 |
+| **G-ce** | multi-hop + Cross-Encoder rerank | 0.957 | 1.000 | 0.983 | 0.9876 | 0.876 | 0.967 | 4329 | 15666 |
+| **I-chunking** | fixed-window chunking (no structure-aware) | 0.948 | 0.991 | 0.983 | 0.9859 | 0.931 | 0.950 | 2745 | 3515 |
+| **J-vec-rerank** | vector only + lexical rerank | 0.966 | 0.991 | 0.991 | 0.9923 | 0.917 | 0.983 | 1482 | 2756 |
+| **K-rrf-ce** | **RRF + Cross-Encoder rerank** | **0.966** | **1.000** | **0.991** | **0.9923** | 0.885 | **0.983** | 1740 | 2733 |
 
 ---
 
-### 6.3 关键实验结论与实证洞察
+### 6.3 Key findings
 
-1. **混合检索 + RRF 融合效果稳固**：
-   单路向量（A）与单路 BM25（B）各自均有召回漏洞，而双路经 RRF 融合后（C），**Recall@5 直接达到了 100%**，同时引用精确率提升到 93.4%。双路互补能显著拉高召回率天花板。
-2. **多跳迭代（F）在复杂推理题上展现高天花板**：
-   在包含多文档依赖的题型中，多跳检索将 MRR 提升至 1.000，nDCG@10 达到 0.9960。但代价是端到端延迟翻倍（P50 从 1.4s 增加至 2.9s），工程落地时需针对查询意图判定是否需要开启多跳。
-3. **结构感知分块（C）显著优于固定切分（I）**：
-   固定切分破坏了小节与标题的拓扑结构，不仅各项指标出现下滑，而且在长尾上下文理解上容易发生幻觉。
-4. **警惕天花板效应与伪优化**：
-   在仅有几篇小文档的极端极简语料上，强模型往往会跑出 `nDCG@10 = 1.0000` 的满分；此时重排器反而会因为多余的计算而显得只有负收益。当语料扩展至数百篇以上且难度提升后，Cross-Encoder 与重排技术的排序正向收益才会真实呈现。
+1. **Hybrid retrieval + RRF is robust**: vector-only (A) and BM25-only (B) each miss relevant documents; fusing both with RRF (C) reaches **Recall@5 = 100%** and raises citation precision to 93.4%. The two channels complement each other.
+2. **Multi-hop (F) raises the ceiling on complex questions**: MRR reaches 1.000 and nDCG@10 0.9960 on questions spanning documents, at the cost of roughly doubled latency (P50 1.4s → 2.9s). Decide per query intent in production.
+3. **Structure-aware chunking (C) beats fixed windows (I)**: cutting sections away from headings hurts every metric and makes long-tail context more hallucination-prone.
+4. **Beware ceiling effects and phantom optimization**: on a tiny corpus of a few short documents, strong models hit `nDCG@10 = 1.0000` and rerankers only add cost. The benefit of Cross-Encoder reranking appears on larger, harder corpora.
 
 ---
 
-## 7. 配置与命令行覆盖
+## 7. Configuration and CLI overrides
 
-系统配置遵循三级加载优先级：
-$$\text{内置默认值 (rag/config.py)} \longrightarrow \text{YAML 配置文件 (configs/default.yaml)} \longrightarrow \text{CLI 动态覆盖 (--set)}$$
+Configuration is loaded with a three-level priority:
+$$\text{built-in defaults (rag/config.py)} \longrightarrow \text{YAML config (configs/default.yaml)} \longrightarrow \text{CLI override (--set)}$$
 
-支持在执行任意命令时使用 `--set key=value` 实现零配置入侵的消融实验：
+`--set key=value` works on any command, enabling ablation experiments without editing files:
 
 ```bash
-# 1. 尝试更细粒度的切块策略
-python -m rag.cli ask "什么是分块重叠？" --set chunking.max_chars=256 --set chunking.overlap_chars=48
+# 1. Try a finer chunking strategy
+python -m rag.cli ask "What is chunk overlap?" --set chunking.max_chars=256 --set chunking.overlap_chars=48
 
-# 2. 启用 Cross-Encoder 精排并指定重排候选规模
-python -m rag.cli ask "BM25 算法的核心公式" --set retrieval.rerank.enabled=true --set retrieval.rerank.provider=cross_encoder
+# 2. Enable Cross-Encoder reranking and set the candidate pool
+python -m rag.cli ask "What is the core formula of BM25?" --set retrieval.rerank.enabled=true --set retrieval.rerank.provider=cross_encoder
 
-# 3. 动态切换向量后端为 Faiss
+# 3. Switch the vector backend to Faiss at runtime
 python -m rag.cli info --set index.backend=faiss
 ```
 
 ---
 
-## 8. HTTP 服务与单文件前端
+## 8. HTTP service and single-file frontend
 
-系统内置了开箱即用的 Web 服务（[rag/api/](rag/api/)）与单文件可视化前端（[web/index.html](web/index.html)）：
+The repository ships a ready-to-use web service ([rag/api/](rag/api/)) and a single-file visual frontend ([web/index.html](web/index.html)):
 
 ```bash
 python -m rag.cli serve --port 8000
 ```
 
-服务启动后访问 `http://127.0.0.1:8000/`：
+Open `http://127.0.0.1:8000/`:
 
-- **零前端构建**：无 Node.js、无 Webpack、无三方 CDN 依赖，纯原生 HTML/CSS/JS 编写；
-- **全链路可视化**：实时展示向量、BM25 和融合通道的 Top 命中对比、分阶段耗时瀑布图，以及支持点击交互联动的引用卡片高亮；
-- **RESTful API**：
-  - `GET /health`：当前组件加载情况与运行设备报告；
-  - `POST /query` 接受 `question` 和可选的 `history`（按时间顺序排列的问题字符串数组）。网页保留当前标签页最近四个问题，刷新后仍可追问，点击“清除记忆”可重新开始。
-  - 首轮拒答时，系统从索引词汇和候选标题中寻找关键词，有可用模型时也尝试同义词改写。最多补查一次，仍缺少证据时保留拒答。页面显示实际补查的词，接口通过 `debug.recovery` 返回结果。
-  - `POST /ingest`：全量语料重新建库。
+- **No frontend build**: no Node.js, no Webpack, no third-party CDN; plain HTML/CSS/JS;
+- **Full-pipeline visualization**: top hits from vector, BM25, and fused channels side by side, a per-stage latency waterfall, and clickable citation cards;
+- **REST API**:
+  - `GET /health`: loaded components and active device report;
+  - `POST /query`: accepts `question` and an optional `history` (chronologically ordered array of question strings). The page keeps the last four questions in the current tab across refreshes; "Clear memory" resets it. On a first-round refusal the system looks for keywords in the index vocabulary and candidate titles (and tries synonym rewriting when a model is available); it re-queries at most once and keeps the refusal if evidence is still missing. The page shows the recovery terms and the API returns the outcome under `debug.recovery`;
+  - `POST /ingest`: rebuild the index from the full corpus.
 
 ---
 
-## 9. 编辑器 AI 集成（原生 MCP 服务）
+## 9. Editor AI integration (native MCP server)
 
-项目内置了遵循标准 [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) 规范的 stdio 服务（[rag/mcp/server.py](rag/mcp/server.py)），无需任何三方适配包，原生支持接入 **Cursor** 与 **VSCode Copilot**。
+The project includes a standard [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) stdio server ([rag/mcp/server.py](rag/mcp/server.py)) with no third-party adapter package, ready for **Cursor** and **VSCode Copilot**.
 
 ```bash
-# 手动以 MCP 协议标准输入输出启动
+# Start manually over MCP stdio
 python -m rag.mcp.server
 ```
 
-对外暴露的核心 Tool 包括：
-- `kb_stats`：获取知识库索引规模与实际生效的硬件/模型状态；
-- `kb_search(query, top_k)`：进行纯检索，返回相关原文与分数；
-- `kb_answer(question, top_k)`：执行带溯源引用的完整问答；
-- `kb_ingest(paths)`：触发知识库重建。
+Exposed tools:
+- `kb_stats`: index size plus the hardware/model actually in effect;
+- `kb_search(query, top_k)`: retrieval only, returning source text and scores;
+- `kb_answer(question, top_k)`: full question answering with citations;
+- `kb_ingest(paths)`: trigger an index rebuild.
 
-### 客户端接入配置
+### Client configuration
 
-- **Cursor**：配置位于 [.cursor/mcp.json](.cursor/mcp.json)；
-- **VSCode**：配置模板位于 [.vscode/mcp.json](.vscode/mcp.json)。
+- **Cursor**: [.cursor/mcp.json](.cursor/mcp.json);
+- **VSCode**: template at [.vscode/mcp.json](.vscode/mcp.json).
 
-配置完成后，即可在 AI 对话框中直接调用本地知识库：
-> *"@rag-lab 请检索知识库并总结 BM25 中参数 b 的物理含义，附带引用片段。"*
+Once configured, ask from the AI chat:
 
----
-
-## 10. 工程实战踩坑与设计反思
-
-在构建与调优本系统的过程中，总结了一批极具参考价值的底层工程细节与调试经验：
-
-1. **nDCG 计算中的多片段重复计分陷阱**：
-   在初始实现中，DCG@k 是按照命中 chunk 直接累加，而标准 IDCG 只按标注文档数量计算。当一个 gold 文档被命中多个 chunk 时，分子被重复累加，**计算出的 nDCG 会超过 1.0（高达 1.63）**。修复方案是在计算增益前必须以文档为粒度去重。
-2. **分词与 BM25 的 CJK 优化**：
-   中文分词如果不引入重量级词典（如 jieba），单纯的单字切分会导致大量的低信息量高频碰撞。本项目设计了 `拉丁词 + CJK 单字 + CJK 二元组 (Bigram)` 的轻量混合切分策略，二元组天然充当了无词典 n-gram 词表，在零额外依赖下取得了极为稳固的倒排检索效果。
-3. **输入形状规整与矩阵维度断言**：
-   向量库 `store.add()` 处理来自 `encode_query` 的 1-D 向量时，若直接调用 `len(vectors)` 会将其误判为维度长度而非样本数量。必须前置 `np.asarray` 并规整为 `(N, dim)` 的 2-D 形式后再进行一致性断言。
-4. **PowerShell 管道与 UTF-8 编码处理**：
-   在 Windows 脚本编写中，PowerShell 5.1 默认按 ANSI 读取无 BOM 的脚本，极易因双字节字符错位导致语法解析失败；同时，单元素管道会退化为标量字符串，导致提取首项时被截断为首字符。脚本中统一采用带 BOM 编码并强制 `@()` 数组包装保证了跨版本稳定性。
-5. **静默降级与产物透明度**：
-   在复杂的解耦系统中，如果模型加载失败会静默回退，但报告中若不标明实际生效的组件，很容易产出“看着正常但实际跑在错误后端上”的伪数据。因此系统在所有评测产物与 `/health` 中显式记录 `effective.embedder / reranker / generator / device`，保证实验的可复现性与透明性。
+> *"@rag-lab Search the knowledge base and summarize the physical meaning of parameter b in BM25, with quoted passages."*
 
 ---
 
-## 11. 目录结构说明
+## 10. Engineering pitfalls and design lessons
+
+Notes collected while building and tuning the system:
+
+1. **Double-counting chunks in nDCG**: the initial DCG@k summed hits per chunk while the ideal DCG counted labeled documents, so hitting one gold document with several chunks produced **nDCG above 1.0 (up to 1.63)**. The fix is deduplicating by document before accumulating gains.
+2. **CJK tokenization and BM25**: without a heavy dictionary (e.g. jieba), character unigrams create many noisy collisions. The project uses a lightweight mixture of **Latin words + CJK unigrams + CJK bigrams**; bigrams act as a dictionary-free n-gram vocabulary and give solid inverted-index retrieval with no extra dependency.
+3. **Input-shape normalization and dimension assertions**: in `store.add()`, a 1-D vector from `encode_query` would make `len(vectors)` a dimension count instead of a sample count. Normalize with `np.asarray` into `(N, dim)` before the consistency assertion.
+4. **PowerShell pipelines and UTF-8**: PowerShell 5.1 reads BOM-less scripts as ANSI, which breaks on double-byte characters; single-item pipelines degrade to scalars, so "first item" extraction truncates to a character. The scripts use UTF-8 with BOM and force `@()` array wrapping.
+5. **Silent fallback must be visible**: when model loading fails silently, a report can look fine while running on the wrong backend. Every evaluation artifact and `/health` therefore records the effective `embedder / reranker / generator / device`.
+
+---
+
+## 11. Repository layout
 
 ```
 rag-lab/
 ├── configs/
-│   └── default.yaml         # 系统默认配置项（分块、检索、重排、模型与评测）
+│   └── default.yaml         # default settings (chunking, retrieval, reranking, models, evaluation)
 ├── data/
-│   ├── corpus/              # 语料库目录（支持 markdown、txt、pdf、docx、csv、json）
-│   ├── eval/                # 标注评测数据集（qa.jsonl 基础集 / qa-v2.jsonl 60题基准）
-│   └── manifests/           # 语料元数据与来源登记
-├── rag/                     # 核心工程包
-│   ├── api/                 # Web 服务层（simple_server 原生实现 / main.py FastAPI 实现）
-│   ├── eval/                # 评测系统（metrics.py 8项指标计算 / run_eval.py 执行器）
-│   ├── generate/            # 生成层（llm.py 适配器 / answer.py 抽取与生成 / prompt.py）
-│   ├── index/               # 索引与存储（bm25.py 自写BM25 / embedder.py / store.py 向量库）
-│   ├── ingest/              # 语料接入（chunker.py 三种分块策略 / loader.py 多格式解析）
-│   ├── mcp/                 # 原生 Model Context Protocol stdio 服务器
-│   ├── retrieve/            # 检索与重排（hybrid.py RRF与多跳 / rerank.py / rewrite.py）
-│   ├── cli.py               # 命令行统一入口
-│   ├── config.py            # 配置管理与解析
-│   ├── pipeline.py          # 端到端装配与执行流水线
-│   └── text.py              # 文本预处理、分词、停用词与哈希工具
-├── reports/                 # 评测输出目录（实验 JSON / Markdown 报告及 ablation.csv）
-├── scripts/                 # 实验与工具脚本（消融实验、语料构建、阈值扫描、依赖检测等）
-├── tests/                   # 174 个全量测试用例（覆盖分词、BM25、RRF、API、MCP、端到端）
+│   ├── corpus/              # corpus directory (markdown, txt, pdf, docx, csv, json)
+│   ├── eval/                # labeled evaluation sets (qa.jsonl base / qa-v2.jsonl 60-question benchmark)
+│   └── manifests/           # corpus metadata and source registry
+├── rag/                     # core package
+│   ├── api/                 # web service (simple_server stdlib / main.py FastAPI)
+│   ├── eval/                # evaluation (metrics.py 8 metrics / run_eval.py runner)
+│   ├── generate/            # generation (llm.py adapter / answer.py extractive+LLM / prompt.py)
+│   ├── index/               # indexing and storage (bm25.py hand-written BM25 / embedder.py / store.py)
+│   ├── ingest/              # ingestion (chunker.py three strategies / loader.py multi-format parser)
+│   ├── mcp/                 # native Model Context Protocol stdio server
+│   ├── retrieve/            # retrieval and reranking (hybrid.py RRF+multi-hop / rerank.py / rewrite.py)
+│   ├── cli.py               # unified CLI entry point
+│   ├── config.py            # configuration management
+│   ├── pipeline.py          # end-to-end wiring and execution pipeline
+│   └── text.py              # text preprocessing, tokenization, stop words, hashing
+├── reports/                 # evaluation outputs (JSON / Markdown reports and ablation.csv)
+├── scripts/                 # experiment and helper scripts (ablation, corpus build, threshold scan, dependency probe)
+├── tests/                   # 174 tests (tokenizer, BM25, RRF, API, MCP, end-to-end)
 ├── web/
-│   └── index.html           # 零依赖单文件前端可视化 Demo
-├── LICENSE                  # MIT 许可证
-├── PLAN.md                  # 架构设计、评测规范与深度技术方案文档
-├── pyproject.toml           # 项目安装配置
-└── requirements.txt         # 核心运行依赖（仅 numpy）
+│   └── index.html           # zero-dependency single-file frontend demo
+├── LICENSE                  # MIT license
+├── PLAN.md                  # architecture, evaluation spec, and deep technical notes
+├── pyproject.toml           # packaging configuration
+└── requirements.txt         # core runtime dependency (numpy only)
 ```
 
 ---
 
-## 开源协议
+## License
 
-本项目采用 [MIT 许可证](LICENSE) 开源。欢迎交流、测试与贡献！
+[MIT](LICENSE). Contributions, testing, and discussion are welcome!
